@@ -4,6 +4,14 @@ Distilled findings from hands-on experiments with model execution, training loop
 
 This repo is intentionally written as a research notes surface, not a source dump. It avoids undocumented interface names, entitlement details, machine-local paths, binary artifacts, and implementation details that do not need to be public to make the findings useful.
 
+## At a Glance
+
+- Small and mid-sized models can be much more viable on Apple Silicon's NPU than the public tooling suggests.
+- Architecture fit matters more than parameter count alone.
+- Hybrid runtimes are often more interesting than trying to force one backend to do everything.
+- Software overhead is the real tax: layout conversion, dispatch boundaries, cache handling, and compile/setup cost.
+- The best near-term targets are not giant models. They are well-matched 0.8B to 4B class models with the right structure.
+
 ## Scope
 
 The work behind these notes explored three related questions:
@@ -71,6 +79,15 @@ That produces a useful working map:
 
 This is not a law of nature. It is a planning heuristic that matched experiments well enough to be useful.
 
+### Practical Model Map
+
+| Range | Likely fit | Why |
+|---|---|---|
+| 0.5B to 2B | Strong | clean fp16 path, lower orchestration cost, easier iteration |
+| 3B to 4B | Promising | likely needs quantization, still realistic as a local target |
+| 7B to 12B | Research-only for now | possible in theory, but software and tiling costs matter a lot |
+| 27B+ | Poor target | wrong scale for this class of runtime |
+
 ### 4. There are sharp runtime boundaries that are easy to miss
 
 Shape probes exposed boundaries that are not obvious if you only think in parameter counts.
@@ -110,6 +127,12 @@ These are representative numbers from this phase, not universal claims:
 | Practical small-sequence floor | sequence width 32 on the tested tensor layout path |
 | Large isolated shape probes | feasible up to sequence width 65,536 in targeted tests |
 
+The right way to read those numbers is:
+
+- the NPU is fast enough to be interesting
+- setup and orchestration often dominate the story
+- isolated feasibility and end-to-end usefulness are not the same thing
+
 ### 6. Training-style workloads are possible, but the software stack has to be rebuilt around them
 
 One of the most useful takeaways from the broader research was that training-style loops on this hardware are not blocked by some magical inference-only property of the silicon.
@@ -136,6 +159,18 @@ The most concrete model family explored in this phase was Qwen:
 
 The smaller variants were the most practical for full-fidelity iteration. The larger variants were more useful as feasibility and compiler-pressure probes than as finished deployment targets.
 
+## Architecture Ranking
+
+This is the ranking that best matched the experiments:
+
+| Rank | Architecture | Why it fits |
+|---|---|---|
+| 1 | recurrent / state-space | constant state, avoids growing cache cost |
+| 2 | hybrid recurrent + attention | keeps most layers cheap while preserving some attention capacity |
+| 3 | sliding-window / bounded attention transformer | better than full attention, still familiar |
+| 4 | pure transformer | workable at small sizes, less attractive as context grows |
+| 5 | mixture-of-experts | too much routing and active-parameter complexity |
+
 ## What Seemed Most Promising
 
 If the goal is to build serious local-first model systems on Apple Silicon, the most promising directions from this work were:
@@ -144,6 +179,16 @@ If the goal is to build serious local-first model systems on Apple Silicon, the 
 - quantized 3B to 4B class models once the tooling is good enough
 - recurrent or state-space designs that avoid a growing attention cache
 - runtime designs that separate prefill and decode strategically instead of forcing one backend to do everything
+
+## Research Directions That Still Look Worth It
+
+| Direction | Why it still matters |
+|---|---|
+| 0.8B to 2B hybrid models | most credible quality-to-complexity tradeoff |
+| 3B to 4B quantized deployment | good test of whether the runtime story scales beyond toy models |
+| recurrent and state-space models | best chance at escaping cache growth entirely |
+| hybrid prefill/decode paths | useful when cache export and state transfer matter more than backend purity |
+| training-style local loops | the most interesting long-term software problem on this hardware |
 
 ## What This Repo Does Not Include
 
@@ -175,3 +220,5 @@ The strongest result was not "everything runs fast on the NPU." It was narrower 
 - software overhead matters even more than people expect
 - hybrid designs are often better than all-or-nothing backend choices
 - there is real room for local-first runtimes that are more ambitious than today's default deployment paths
+
+If this repo is useful, it should be as a map: what seems real, what seems promising, and what is probably a dead end on this class of hardware.
